@@ -29,11 +29,13 @@ jobs:
         working-directory: spike/phase0/ios
         run: pod install
       - name: Build without signing
+        # The widget target is unoptimized, so Xcode would move its code into a separate
+        # debug dylib. Turn that off so sideloading tools have one binary per bundle to sign.
         run: |
           set -o pipefail
           xcodebuild -workspace ios/PlantPhase0.xcworkspace -scheme PlantPhase0 \
             -configuration Release -sdk iphoneos -destination 'generic/platform=iOS' \
-            -derivedDataPath build CODE_SIGNING_ALLOWED=NO COMPILER_INDEX_STORE_ENABLE=NO \
+            -derivedDataPath build CODE_SIGNING_ALLOWED=NO COMPILER_INDEX_STORE_ENABLE=NO ENABLE_DEBUG_DYLIB=NO \
             | tee xcodebuild.log | grep -E "error:|warning: .*ExpoWidgets|BUILD" || { tail -80 xcodebuild.log; exit 1; }
       - name: Embed the App Group and package
         run: |
@@ -60,6 +62,9 @@ jobs:
             grep -aq "ExpoWidgetsPatch" "$EXE" \
               || { echo "::error::Patched expo-widgets code missing from $EXE"; exit 1; }
           done
+          if find "$APP" -name '*.debug.dylib' -o -name '__preview.dylib' | grep .; then
+            echo "::error::Debug dylibs found in the packaged app"; exit 1
+          fi
           test -f "$APP/main.jsbundle"
           grep -rq WidgetUserInteraction "$APP"/PlugIns/*.appex/Metadata.appintents \
             || echo "::warning::Widget button intent not found in the extension metadata"

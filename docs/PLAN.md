@@ -55,7 +55,7 @@ If something fails:
 
 ### Phase 0 results
 
-Status: **in progress**. The test app is written and passes local checks. It has not been built for iPhone or installed yet.
+Status: **in progress**. The test app compiles for iPhone on GitHub. It has not been installed yet.
 
 | Test (on the iPhone) | Result | Notes |
 |---|---|---|
@@ -75,6 +75,7 @@ Checked on the PC (2026-12-30): type check, `expo-doctor` (18/18), iOS JavaScrip
 - **App Groups need a patch.** AltStore adds the Apple team ID to the App Group name when it re-signs, and `expo-widgets` keeps looking for the original name. `spike/phase0/patches` fixes this. Phase 2 needs the same patch.
 - SDK 58 uses precompiled Expo modules, which ignore patches, so `expo-widgets` is set to build from source.
 - An unsigned build carries no App Group entitlement, so the workflow adds one for AltStore to read, and fails if it is missing.
+- The widget is built without Xcode's separate debug files (`ENABLE_DEBUG_DYLIB=NO`), so sideloading tools have less to sign.
 - `expo-widgets` only reports taps to a running app. The app must read saved taps from the widget when it opens, **before** writing to the widget, or it will overwrite them.
 - `expo-widgets` cannot change notifications from a tap. The patch adds this, and the test shows whether iOS allows it.
 - Test phone: iOS 27.2.1. The GitHub repo is public.
