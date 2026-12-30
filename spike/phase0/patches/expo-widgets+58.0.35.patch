@@ -1,0 +1,132 @@
+diff --git a/node_modules/expo-widgets/ios/Widgets/AppIntent.swift b/node_modules/expo-widgets/ios/Widgets/AppIntent.swift
+index 1730fff..10583a6 100644
+--- a/node_modules/expo-widgets/ios/Widgets/AppIntent.swift
++++ b/node_modules/expo-widgets/ios/Widgets/AppIntent.swift
+@@ -1,6 +1,31 @@
+ import AppIntents
++import UserNotifications
+ import WidgetKit
+ 
++// Replaces a notification the app scheduled earlier, from the process handling the widget tap.
++// Returns a readable summary because there is no console to read on a sideloaded device.
++private func replacePendingNotification(identifier: String, title: String, body: String, date: Date) async -> String {
++  let center = UNUserNotificationCenter.current()
++  let status = await center.notificationSettings().authorizationStatus.rawValue
++  let before = await center.pendingNotificationRequests().map(\.identifier)
++
++  let content = UNMutableNotificationContent()
++  content.title = title
++  content.body = body
++  content.sound = .default
++  let components = Calendar.current.dateComponents([.year, .month, .day, .hour, .minute, .second], from: date)
++  let trigger = UNCalendarNotificationTrigger(dateMatching: components, repeats: false)
++
++  var outcome = "added"
++  do {
++    try await center.add(UNNotificationRequest(identifier: identifier, content: content, trigger: trigger))
++  } catch {
++    outcome = "error \(error.localizedDescription)"
++  }
++  let after = await center.pendingNotificationRequests().filter { $0.identifier == identifier }.map(\.content.title)
++  return "process=\(ProcessInfo.processInfo.processName) auth=\(status) before=\(before) \(outcome) after=\(after)"
++}
++
+ struct WidgetReload: AppIntent {
+   // title is not used for non-discoverable intents, but it is required
+   static var title: LocalizedStringResource = "Reload widget"
+@@ -87,6 +112,25 @@ struct WidgetUserInteraction: AppIntent {
+       }
+       newTimeline[entryIndex] = newEntry
+       WidgetsStorage.set(newTimeline, forKey: "__expo_widgets_\(source)_timeline")
++
++      // The tap is already saved above, so a failure here cannot lose it.
++      if let update = newProps["notificationUpdate"] as? [String: Any],
++         let identifier = update["identifier"] as? String,
++         let title = update["title"] as? String,
++         let body = update["body"] as? String,
++         let timestamp = update["timestamp"] as? Double {
++        let result = await replacePendingNotification(
++          identifier: identifier,
++          title: title,
++          body: body,
++          date: Date(timeIntervalSince1970: timestamp / 1000)
++        )
++        var savedProps = newEntry["props"] as? [String: Any] ?? [:]
++        savedProps["notificationResult"] = result
++        newEntry["props"] = savedProps
++        newTimeline[entryIndex] = newEntry
++        WidgetsStorage.set(newTimeline, forKey: "__expo_widgets_\(source)_timeline")
++      }
+     }
+ 
+     WidgetsEvents.shared.sendNotification(type: .userEvent, data: [
+diff --git a/node_modules/expo-widgets/ios/WidgetsModule.swift b/node_modules/expo-widgets/ios/WidgetsModule.swift
+index 285136b..fd79b0b 100644
+--- a/node_modules/expo-widgets/ios/WidgetsModule.swift
++++ b/node_modules/expo-widgets/ios/WidgetsModule.swift
+@@ -59,6 +59,18 @@ public final class WidgetsModule: Module {
+       }
+     }
+ 
++    Function("getAppGroupDiagnostics") { () -> [String: Any] in
++      let group = WidgetsStorage.appGroupIdentifier
++      return [
++        "using": group ?? "none",
++        "containerAvailable": group.flatMap {
++          FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: $0)
++        } != nil,
++        "altStoreGroups": WidgetsStorage.altStoreAppGroups,
++        "profileGroups": WidgetsStorage.provisionedAppGroups
++      ]
++    }
++
+     Function("reloadAllWidgets") {
+       WidgetCenter.shared.reloadAllTimelines()
+     }
+diff --git a/node_modules/expo-widgets/ios/WidgetsStorage.swift b/node_modules/expo-widgets/ios/WidgetsStorage.swift
+index 86f9d6c..e24bbb1 100644
+--- a/node_modules/expo-widgets/ios/WidgetsStorage.swift
++++ b/node_modules/expo-widgets/ios/WidgetsStorage.swift
+@@ -1,5 +1,41 @@
++import Foundation
++
+ public enum WidgetsStorage {
+-  public static var appGroupIdentifier: String? = Bundle.main.object(forInfoDictionaryKey: "ExpoWidgetsAppGroupIdentifier") as? String
++  public static var appGroupIdentifier: String? = resolveAppGroupIdentifier()
++
++  // Sideloading tools rename the App Group when they re-sign (AltStore appends the team ID),
++  // so the identifier baked into Info.plist at build time is not the one we are entitled to.
++  private static func resolveAppGroupIdentifier() -> String? {
++    guard let configured = Bundle.main.object(forInfoDictionaryKey: "ExpoWidgetsAppGroupIdentifier") as? String else {
++      return nil
++    }
++    let renamed = (altStoreAppGroups + provisionedAppGroups).filter { $0.contains(configured) }
++    let resolved = (renamed + [configured]).first {
++      FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: $0) != nil
++    }
++    print("[ExpoWidgetsPatch] resolved app group: \(resolved ?? "none available")")
++    return resolved ?? configured
++  }
++
++  static var altStoreAppGroups: [String] {
++    Bundle.main.object(forInfoDictionaryKey: "ALTAppGroups") as? [String] ?? []
++  }
++
++  // The provisioning profile is a signed container with a plain XML plist inside.
++  static var provisionedAppGroups: [String] {
++    guard let url = Bundle.main.url(forResource: "embedded", withExtension: "mobileprovision"),
++          let data = try? Data(contentsOf: url),
++          let start = data.range(of: Data("<?xml".utf8)),
++          let end = data.range(of: Data("</plist>".utf8), in: start.lowerBound..<data.endIndex),
++          let plist = try? PropertyListSerialization.propertyList(
++            from: data.subdata(in: start.lowerBound..<end.upperBound), format: nil
++          ) as? [String: Any],
++          let entitlements = plist["Entitlements"] as? [String: Any] else {
++      return []
++    }
++    return entitlements["com.apple.security.application-groups"] as? [String] ?? []
++  }
++
+   static let defaults = UserDefaults(suiteName: appGroupIdentifier)
+ 
+   static func set(_ value: [String: Any], forKey key: String) {

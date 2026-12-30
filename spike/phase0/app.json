@@ -1,0 +1,36 @@
+{
+  "expo": {
+    "name": "PlantPhase0",
+    "slug": "plant-phase0",
+    "version": "1.0.0",
+    "orientation": "portrait",
+    "icon": "./assets/icon.png",
+    "userInterfaceStyle": "light",
+    "ios": {
+      "bundleIdentifier": "com.plantwater.phase0",
+      "supportsTablet": false
+    },
+    "plugins": [
+      "expo-notifications",
+      "expo-sqlite",
+      [
+        "expo-widgets",
+        {
+          "groupIdentifier": "group.com.plantwater.phase0",
+          "widgets": [
+            {
+              "name": "PlantWidget",
+              "displayName": "Plant test",
+              "description": "Phase 0 test widget",
+              "ios": {
+                "supportedFamilies": ["systemSmall", "systemMedium"],
+                "initialLayout": "./widgets/PlantWidget.tsx"
+              },
+              "android": null
+            }
+          ]
+        }
+      ]
+    ]
+  }
+}

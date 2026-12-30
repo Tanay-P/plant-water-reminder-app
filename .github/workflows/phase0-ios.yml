@@ -1,0 +1,79 @@
+name: Phase 0 iPhone build
+
+on: workflow_dispatch
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: macos-26
+    timeout-minutes: 60
+    defaults:
+      run:
+        working-directory: spike/phase0
+    env:
+      GROUP: group.com.plantwater.phase0
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: spike/phase0/package-lock.json
+      - run: npm ci
+      - run: npm run typecheck
+      - name: Generate the iOS project
+        run: npx expo prebuild --platform ios --no-install
+      - name: Install pods
+        working-directory: spike/phase0/ios
+        run: pod install
+      - name: Build without signing
+        run: |
+          set -o pipefail
+          xcodebuild -workspace ios/PlantPhase0.xcworkspace -scheme PlantPhase0 \
+            -configuration Release -sdk iphoneos -destination 'generic/platform=iOS' \
+            -derivedDataPath build CODE_SIGNING_ALLOWED=NO COMPILER_INDEX_STORE_ENABLE=NO \
+            | tee xcodebuild.log | grep -E "error:|warning: .*ExpoWidgets|BUILD" || { tail -80 xcodebuild.log; exit 1; }
+      - name: Embed the App Group and package
+        run: |
+          # AltStore reads the App Group from the binary's entitlements, and an unsigned
+          # build has none, so add them with an ad-hoc signature. AltStore replaces it.
+          APP=build/Build/Products/Release-iphoneos/PlantPhase0.app
+          /usr/libexec/PlistBuddy -c "Add :com.apple.security.application-groups array" \
+            -c "Add :com.apple.security.application-groups:0 string $GROUP" group.entitlements
+          if [ -d "$APP/Frameworks" ]; then
+            find "$APP/Frameworks" -maxdepth 1 \( -name '*.framework' -o -name '*.dylib' \) -exec codesign -f -s - {} \;
+          fi
+          for BUNDLE in "$APP"/PlugIns/*.appex "$APP"; do
+            codesign -f -s - --entitlements group.entitlements "$BUNDLE"
+          done
+          mkdir Payload && cp -R "$APP" Payload/ && zip -qry PlantPhase0.ipa Payload
+      - name: Check the packaged app
+        run: |
+          APP=Payload/PlantPhase0.app
+          for BUNDLE in "$APP"/PlugIns/ExpoWidgetsTarget.appex "$APP"; do
+            echo "Checking $BUNDLE"
+            codesign -d --entitlements - --xml "$BUNDLE" 2>/dev/null | grep -q "$GROUP" \
+              || { echo "::error::App Group missing from $BUNDLE"; exit 1; }
+            EXE="$BUNDLE/$(/usr/libexec/PlistBuddy -c 'Print CFBundleExecutable' "$BUNDLE/Info.plist")"
+            grep -aq "ExpoWidgetsPatch" "$EXE" \
+              || { echo "::error::Patched expo-widgets code missing from $EXE"; exit 1; }
+          done
+          test -f "$APP/main.jsbundle"
+          grep -rq WidgetUserInteraction "$APP"/PlugIns/*.appex/Metadata.appintents \
+            || echo "::warning::Widget button intent not found in the extension metadata"
+          ls -lh PlantPhase0.ipa
+      - uses: actions/upload-artifact@v7
+        with:
+          name: PlantPhase0
+          path: spike/phase0/PlantPhase0.ipa
+          retention-days: 7
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v7
+        if: failure()
+        with:
+          name: build-log
+          path: spike/phase0/xcodebuild.log
+          retention-days: 3
+          if-no-files-found: ignore
